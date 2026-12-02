@@ -17,8 +17,9 @@ import random
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPixmap
+import numpy as np
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 
 ROOT = Path(__file__).resolve().parent.parent
 SEARCH_DIRS = [ROOT / "assets" / "private", ROOT / "assets" / "public"]
@@ -38,6 +39,7 @@ class Animation:
         if self.pingpong and len(order) > 2:
             order += order[-2:0:-1]
         self.order = order
+        self.bounds = visible_bounds(self.frames)
 
     @property
     def duration(self) -> float:
@@ -48,6 +50,29 @@ class Animation:
         if once:
             n = min(n, len(self.order) - 1)
         return self.frames[self.order[n % len(self.order)]]
+
+
+def visible_bounds(frames: list[QPixmap]) -> QRectF:
+    """Where the frog actually is inside the canvas, across all frames, as fractions (0-1).
+
+    Used as the frog's "body" for screen edges, so the transparent padding around it
+    doesn't stop it from reaching the edge.
+    """
+    left = top = 1.0
+    right = bottom = 0.0
+    for pm in frames:
+        img = pm.toImage().convertToFormat(QImage.Format_ARGB32)
+        w, h = img.width(), img.height()
+        rows = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine())
+        alpha = rows[:, : w * 4].reshape(h, w, 4)[..., 3] > 40  # ARGB32 is stored B,G,R,A
+        if not alpha.any():
+            continue
+        ys, xs = np.where(alpha)
+        left, right = min(left, xs.min() / w), max(right, (xs.max() + 1) / w)
+        top, bottom = min(top, ys.min() / h), max(bottom, (ys.max() + 1) / h)
+    if right <= left:
+        return QRectF(0, 0, 1, 1)
+    return QRectF(left, top, right - left, bottom - top)
 
 
 class AssetSet:

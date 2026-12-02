@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .base import Skill, SkillError, SkillResult
-from .images import ConvertImage, ImagesToPdf, ShrinkImage, StripMetadata
+from .images import ConvertImage, ImagesToPdf, ShrinkImage
 
 SKILLS: list[Skill] = [
     ConvertImage("JPG"),
@@ -13,7 +13,6 @@ SKILLS: list[Skill] = [
     ShrinkImage(2),
     ShrinkImage(5),
     ShrinkImage(10),
-    StripMetadata(),
     ImagesToPdf(),
 ]
 

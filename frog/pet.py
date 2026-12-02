@@ -90,15 +90,60 @@ class PetWindow(QWidget):
         self.setFixedSize(side, side)
         x = (side - self.disp) / 2
         y = side - self.disp - side * 0.02
-        self.frog_rect = QRectF(x, y, self.disp, self.disp)
+        self.home_rect = QRectF(x, y, self.disp, self.disp)  # where the frog sits in the window normally
+        self.shift = QPointF()  # pushed up/sideways inside the window when the window itself can't go further
+
+    @property
+    def frog_rect(self) -> QRectF:
+        return self.home_rect.translated(self.shift)
 
     def _restore_position(self) -> None:
         pos = self.settings.value("pos")
-        if isinstance(pos, QPoint) and any(s.availableGeometry().contains(pos) for s in QGuiApplication.screens()):
-            self.move(pos)
-        else:
+        if not (isinstance(pos, QPoint) and any(s.geometry().contains(pos) for s in QGuiApplication.screens())):
             g = QGuiApplication.primaryScreen().availableGeometry()
-            self.move(g.right() - self.width() - 40, g.bottom() - self.height())
+            pos = QPoint(g.right() - self.width() - 40, g.bottom() - self.height())
+        self.frog_pos = pos
+        self.place(pos)
+
+    # --- screen edges are walls --------------------------------------------------
+    #
+    # frog_pos is where the window *would* be. The frog's visible body is clamped to the
+    # screen (minus menu bar and Dock). The real window is then kept fully on screen too,
+    # because macOS refuses to put windows over the menu bar; any difference is made up by
+    # drawing the frog shifted inside the window's transparent padding.
+
+    def _shown_anim(self) -> Animation:
+        if self.dragging and (dragged := self.assets.get("dragged")):
+            return dragged
+        return self.anim
+
+    def body_rect(self, anim: Animation | None = None, shifted: bool = True) -> QRectF:
+        """The visible frog (not the transparent padding) in window coordinates."""
+        b = (anim or self._shown_anim()).bounds
+        r = self.frog_rect if shifted else self.home_rect
+        return QRectF(r.x() + b.x() * r.width(), r.y() + b.y() * r.height(), b.width() * r.width(), b.height() * r.height())
+
+    def _screen_area(self, near: QPoint) -> QRectF:
+        screen = QGuiApplication.screenAt(near) or self.screen() or QGuiApplication.primaryScreen()
+        return QRectF(screen.availableGeometry())
+
+    def place(self, pos: QPoint, near: QPoint | None = None) -> None:
+        """Put the frog as close to window-position `pos` as the screen walls allow.
+
+        `near` picks the screen (the cursor while dragging, so it can be carried to another monitor).
+        """
+        body = self.body_rect(shifted=False)
+        area = self._screen_area(near if near is not None else pos + body.center().toPoint())
+        x = min(max(pos.x(), area.left() - body.left()), area.right() + 1 - body.right())
+        y = min(max(pos.y(), area.top() - body.top()), area.bottom() + 1 - body.bottom())
+        self.frog_pos = QPoint(round(x), round(y))
+        wx = min(max(self.frog_pos.x(), area.left()), area.right() + 1 - self.width())
+        wy = min(max(self.frog_pos.y(), area.top()), area.bottom() + 1 - self.height())
+        self.shift = QPointF(self.frog_pos.x() - wx, self.frog_pos.y() - wy)
+        self.move(int(wx), int(wy))
+        if self.bubble.isVisible():
+            self.bubble.follow(self.bubble_anchor())
+        self.update()
 
     def bubble_anchor(self) -> QPoint:
         top = self.frog_rect.top() + self.disp * 0.1
@@ -118,6 +163,8 @@ class PetWindow(QWidget):
         self.anim = anim or self.assets.get("idle")
         self.anim_start = time.monotonic()
         self.anim_once = once
+        if self.isVisible():  # e.g. a wide laugh next to an edge: step back inside the wall
+            self.place(self.frog_pos)
 
     def react(self) -> None:
         """Happy reaction: a laugh clip if we have one, else a hop."""
@@ -266,7 +313,7 @@ class PetWindow(QWidget):
             e.ignore()
             return
         self.press_global = e.globalPosition().toPoint()
-        self.press_offset = self.press_global - self.pos()
+        self.press_offset = self.press_global - self.frog_pos
 
     def mouseMoveEvent(self, e) -> None:
         if self.press_global is None:
@@ -278,13 +325,13 @@ class PetWindow(QWidget):
             if self.mode != "working" and (msg := P.line("dragged", self.level)):
                 self.say(msg, ms=1500)
         if self.dragging:
-            self.move(g - self.press_offset)
+            self.place(g - self.press_offset, near=g)
 
     def mouseReleaseEvent(self, e) -> None:
         if self.dragging:
             self.dragging = False
             self.effect("squash")
-            self.settings.setValue("pos", self.pos())
+            self.settings.setValue("pos", self.frog_pos)
         elif self.press_global is not None:
             self.effect("boing")
             if self.mode == "idle" and (msg := P.line("poke", self.level)):
@@ -407,12 +454,13 @@ class PetWindow(QWidget):
         self.say(P.line("level", level))
 
     def set_size(self, name: str) -> None:
-        bottom_centre = self.geometry().center().x(), self.geometry().bottom()
+        old = self.frog_pos + self.home_rect.center().toPoint()  # keep the frog centred where it was
+        old_bottom = self.frog_pos.y() + self.height()
         self.size_name = name
         self.settings.setValue("size", name)
         self._apply_size()
-        self.move(bottom_centre[0] - self.width() // 2, bottom_centre[1] - self.height() + 1)
-        self.settings.setValue("pos", self.pos())
+        self.place(QPoint(old.x() - round(self.home_rect.center().x()), old_bottom - self.height()))
+        self.settings.setValue("pos", self.frog_pos)
 
     def toggle_visible(self) -> None:
         if self.isVisible():

@@ -19,10 +19,10 @@ The frog appears near the bottom-right of your screen, with an icon in the menu 
 |---|---|
 | Drag it | Dangles, then squishes when dropped (position is remembered) |
 | Click / double-click it | Boing / laughs |
-| Drop image(s) on it | Menu: Convert to JPG/PNG, Shrink to under 1/2/5/10 MB, Remove location & metadata, Combine into a PDF |
+| Drop image(s) on it | Menu: Convert to JPG/PNG, Shrink to under 1/2/5/10 MB, Save as / Combine into a PDF |
 | Right-click it or the menu bar icon | Clean link in clipboard, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
 
-New files are written next to the original (`photo-small.jpg`, `photo-clean.jpg`, …). Originals are never changed.
+New files are written next to the original (`photo-small.jpg`, `photo.pdf`, …). Originals are never changed.
 Click the "done" bubble to show the result in Finder.
 
 ## Project layout

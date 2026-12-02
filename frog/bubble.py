@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Callable
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from . import system
@@ -43,7 +43,13 @@ class Bubble(QWidget):
         self.hide_timer.start(ms)
 
     def follow(self, anchor: QPoint) -> None:
-        self.move(anchor.x() - self.width() // 2, anchor.y() - self.height())
+        """Sit above `anchor`, but slide/drop so the whole bubble stays on screen."""
+        x, y = anchor.x() - self.width() // 2, anchor.y() - self.height()
+        screen = QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        x = min(max(x, area.left() + 4), area.right() - self.width() - 4)
+        y = min(max(y, area.top() + 4), area.bottom() - self.height() - 4)
+        self.move(x, y)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)

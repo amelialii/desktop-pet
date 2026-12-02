@@ -1,10 +1,11 @@
-"""Image skills: convert, shrink under a size limit, strip metadata, combine into a PDF.
+"""Image skills: convert, shrink under a size limit, combine into a PDF.
 
 Outputs are always written next to the original with a new name; originals are never touched.
 """
 from __future__ import annotations
 
 import io
+from datetime import date
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -20,7 +21,6 @@ except ImportError:  # HEIC support is optional
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff", ".gif"}
 JPEG_EXTS = {".jpg", ".jpeg"}
-HEIF_EXTS = {".heic", ".heif"}
 
 
 def is_image(p: Path) -> bool:
@@ -37,7 +37,7 @@ def open_image(path: Path) -> Image.Image:
 
 
 def upright(im: Image.Image) -> Image.Image:
-    """Apply the EXIF rotation so phone photos aren't sideways once metadata is gone."""
+    """Apply the EXIF rotation so phone photos aren't sideways after saving."""
     return ImageOps.exif_transpose(im) or im
 
 
@@ -49,13 +49,6 @@ def flatten_rgb(im: Image.Image, bg=(255, 255, 255)) -> Image.Image:
         base.paste(im, mask=im.getchannel("A"))
         return base
     return im.convert("RGB")
-
-
-def pixels_only(im: Image.Image) -> Image.Image:
-    """A copy with the same pixels and none of the original's metadata."""
-    if im.mode not in ("RGB", "RGBA", "L", "LA"):
-        im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
-    return Image.frombytes(im.mode, im.size, im.tobytes())
 
 
 class ImageSkill(Skill):
@@ -111,7 +104,7 @@ class ConvertImage(ImageSkill):
             raise Skip(f"{path.name} is already a {self.fmt}")
         im = upright(open_image(path))
         exif = im.getexif()
-        kwargs = {"exif": exif.tobytes()} if len(exif) else {}  # converting keeps metadata; "Remove metadata" strips it
+        kwargs = {"exif": exif.tobytes()} if len(exif) else {}  # converting keeps the photo's metadata
         if im.info.get("icc_profile"):
             kwargs["icc_profile"] = im.info["icc_profile"]
         out = unique_path(path.with_suffix(self.ext))
@@ -163,38 +156,6 @@ def best_jpeg_under(im: Image.Image, limit: int, lo: int = 40, hi: int = 92) -> 
     return best
 
 
-class StripMetadata(ImageSkill):
-    label = "Remove location && metadata"  # "&&" = a literal "&" in Qt menus
-
-    def accepts(self, paths: list[Path]) -> bool:
-        return super().accepts(paths) and all(p.suffix.lower() != ".gif" for p in paths)
-
-    def process(self, path: Path) -> Path:
-        im = open_image(path)
-        ext = path.suffix.lower()
-        icc = {"icc_profile": im.info["icc_profile"]} if im.info.get("icc_profile") else {}  # colours, not personal
-
-        if ext in JPEG_EXTS:
-            out = unique_path(path.with_name(f"{path.stem}-clean.jpg"))
-            if im.getexif().get(0x0112, 1) == 1:
-                # Not rotated: reuse the original compression so quality doesn't drop.
-                im.save(out, "JPEG", quality="keep", exif=b"", xmp=b"", **icc)
-            else:
-                flatten_rgb(pixels_only(upright(im))).save(out, "JPEG", quality=95, **icc)
-        elif ext in HEIF_EXTS:
-            out = unique_path(path.with_name(f"{path.stem}-clean.jpg"))
-            flatten_rgb(pixels_only(upright(im))).save(out, "JPEG", quality=92, **icc)
-        else:
-            out = unique_path(path.with_name(f"{path.stem}-clean{ext}"))
-            clean = pixels_only(upright(im))
-            fmt = Image.registered_extensions()[ext]
-            if fmt == "WEBP":
-                clean.save(out, fmt, quality=92, **icc)
-            else:
-                clean.save(out, fmt, **icc)
-        return out
-
-
 class ImagesToPdf(ImageSkill):
     label = "Combine into a PDF"
 
@@ -203,7 +164,8 @@ class ImagesToPdf(ImageSkill):
 
     def run(self, paths: list[Path]) -> SkillResult:
         pages = [flatten_rgb(upright(open_image(p))) for p in paths]
-        stem = paths[0].stem if len(paths) == 1 else f"{paths[0].stem}-and-{len(paths) - 1}-more"
+        # One image keeps its name (photo.pdf); several get a short dated name next to the first one.
+        stem = paths[0].stem if len(paths) == 1 else f"Combined {date.today().isoformat()}"
         out = unique_path(paths[0].with_name(f"{stem}.pdf"))
         pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=150)
         n = len(pages)
