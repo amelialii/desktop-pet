@@ -51,6 +51,8 @@ square canvas with the feet on the same baseline. The app loads the first set it
 | `laugh*` | happy reactions (double-click, skill done, random) — any number |
 | `dragged`, `working`, `fail` | optional; code effects cover them if missing |
 
+A set can also have a `tray.png` (black shape on transparent: the menu bar icon, tinted by macOS) and a square `icon.png` (the app icon).
+
 Make them from GIFs or from frames extracted from AI video clips:
 
 ```bash

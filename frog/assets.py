@@ -76,10 +76,11 @@ def visible_bounds(frames: list[QPixmap]) -> QRectF:
 
 
 class AssetSet:
-    def __init__(self, name: str, anims: dict[str, Animation]):
+    def __init__(self, name: str, anims: dict[str, Animation], folder: Path | None = None):
         if "idle" not in anims:
             raise ValueError(f"asset set {name!r} has no idle animation")
         self.name = name
+        self.folder = folder
         self.anims = anims
         self.canvas = anims["idle"].frames[0].size()
 
@@ -106,7 +107,7 @@ class AssetSet:
                 loop=bool(meta.get("loop", True)),
                 pingpong=bool(meta.get("pingpong", False)),
             )
-        return cls(folder.name, anims)
+        return cls(folder.name, anims, folder)
 
 
 def load_assets() -> AssetSet:
