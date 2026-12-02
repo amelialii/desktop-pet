@@ -10,17 +10,12 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from .. import system
 from .base import Skill, SkillError, SkillResult, Skip, human_size, unique_path
-
-try:
-    import pillow_heif
-
-    pillow_heif.register_heif_opener()
-except ImportError:  # HEIC support is optional
-    pass
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff", ".gif"}
 JPEG_EXTS = {".jpg", ".jpeg"}
+HEIC_EXTS = {".heic", ".heif"}
 
 
 def is_image(p: Path) -> bool:
@@ -29,7 +24,8 @@ def is_image(p: Path) -> bool:
 
 def open_image(path: Path) -> Image.Image:
     try:
-        im = Image.open(path)
+        source = io.BytesIO(system.heic_to_png(path)) if path.suffix.lower() in HEIC_EXTS else path
+        im = Image.open(source)
         im.load()
         return im
     except Exception as e:

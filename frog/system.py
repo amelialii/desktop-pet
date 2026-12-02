@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 IS_MAC = sys.platform == "darwin"
@@ -60,6 +61,19 @@ def prepare_window(widget) -> None:
         _prepared.add(wid)
     except Exception as e:  # never let cosmetics crash the pet
         print(f"[frog] couldn't set window behaviour: {e}", file=sys.stderr)
+
+
+def heic_to_png(path: Path) -> bytes:
+    """Decode an iPhone photo with macOS's own converter (keeps EXIF, avoids bundling GPL codecs)."""
+    if not IS_MAC:
+        raise OSError("HEIC photos are only supported on macOS")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "photo.png"
+        subprocess.run(
+            ["/usr/bin/sips", "-s", "format", "png", str(path.resolve()), "--out", str(out)],
+            check=True, capture_output=True,
+        )
+        return out.read_bytes()
 
 
 def reveal(path: Path) -> None:

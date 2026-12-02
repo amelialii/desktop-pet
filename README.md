@@ -3,7 +3,20 @@
 A desktop frog that lives on your screen and does useful things with files you drop on it.
 Mac first (Python + PySide6); the OS-specific bits live in `frog/system.py` so Windows can be added later.
 
-## Run it
+## Install
+
+Needs an Apple Silicon Mac (M1 or newer) with macOS 14 or newer.
+
+1. Download the `.dmg` from [Releases](https://github.com/amelialii/desktop-pet/releases).
+2. Open it and drag **Frog** into **Applications**.
+3. Open Frog. macOS will block it the first time, because Apple hasn't checked this app.
+4. Go to **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+
+To remove it, quit Frog and drag it from Applications to the Trash.
+
+To check your download, put the `.sha256` file in the same folder and run `shasum -a 256 -c Frog-*.dmg.sha256`.
+
+## Run from source
 
 ```bash
 python3 -m venv .venv
@@ -65,3 +78,16 @@ Make them from GIFs or from frames extracted from AI video clips:
 
 `assets/private/` and `references/` are git-ignored: keep art you don't own there.
 Original art you make yourself can go in `assets/public/`.
+
+## Release a new version
+
+Pick a version number and push it as a tag. GitHub builds the app and makes a draft release:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Download the draft's `.dmg`, test it, then click **Publish**. To build one locally, run
+`.venv/bin/pip install -r packaging/requirements-build.txt`, then `packaging/build_mac.sh --public`.
+
+Third-party licenses: [packaging/THIRD_PARTY_NOTICES.md](packaging/THIRD_PARTY_NOTICES.md)

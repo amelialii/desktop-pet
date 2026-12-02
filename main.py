@@ -1,5 +1,10 @@
 """Run the desktop frog:  .venv/bin/python main.py"""
-from frog.app import main
+import sys
 
 if __name__ == "__main__":
-    main()
+    if "--self-test" in sys.argv:
+        from frog.selftest import run
+        run()
+    else:
+        from frog.app import main
+        main()
