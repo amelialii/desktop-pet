@@ -14,7 +14,7 @@ Needs an Apple Silicon Mac (M1 or newer) with macOS 14 or newer.
 
 To remove it, quit Frog and drag it from Applications to the Trash.
 
-To check your download, put the `.sha256` file in the same folder and run `shasum -a 256 -c Frog-*.dmg.sha256`.
+To check your download, put the `.sha256` file in the same folder and run `shasum -a 256 -c desktop-pet-*.dmg.sha256`.
 
 ## Run from source
 
@@ -81,13 +81,14 @@ Original art you make yourself can go in `assets/public/`.
 
 ## Release a new version
 
-Pick a version number and push it as a tag. GitHub builds the app and makes a draft release:
+Use a new version number each time:
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+packaging/build_mac.sh 0.1.2
 ```
 
-Download the draft's `.dmg`, test it, then click **Publish**. To build one locally, run
-`.venv/bin/pip install -r packaging/requirements-build.txt`, then `packaging/build_mac.sh --public`.
+This makes `dist/desktop-pet-0.1.2.dmg` and its checksum. Test the `.dmg`, then upload both files to a new
+GitHub release. Builds happen on your own Mac because the frog art isn't in this repository.
 
-Third-party licenses: [packaging/THIRD_PARTY_NOTICES.md](packaging/THIRD_PARTY_NOTICES.md)
+Third-party licenses: [packaging/THIRD_PARTY_NOTICES.md](packaging/THIRD_PARTY_NOTICES.md).
+The MIT license covers the code, not the 奶蛙 character or art.

@@ -5,11 +5,10 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 root = Path(SPECPATH).parent
-public = os.environ.get("FROG_PUBLIC") == "1"
-version = os.environ.get("FROG_VERSION", "0.1.0")
+version = os.environ["FROG_VERSION"]
 
 datas = []
-for kind in ("public",) if public else ("private", "public"):
+for kind in ("private", "public"):
     folder = root / "assets" / kind
     if folder.is_dir():
         datas.append((str(folder), f"assets/{kind}"))

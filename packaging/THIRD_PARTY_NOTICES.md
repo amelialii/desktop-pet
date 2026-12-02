@@ -13,4 +13,4 @@ Their license texts are in `Frog.app/Contents/Resources/licenses/`.
 
 Qt and PySide6 are separate library files inside the app. You may replace them with your own
 compatible builds, then re-sign with `codesign --force --deep --sign - Frog.app`. You can also
-rebuild the app from this repository with `packaging/build_mac.sh --public`.
+rebuild the app from this repository with `packaging/build_mac.sh`, using your own art in `assets/public/`.

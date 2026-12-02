@@ -14,9 +14,6 @@ from PySide6.QtWidgets import QApplication
 app = QApplication([])
 from frog import assets
 
-if "--public" in sys.argv:
-    assets.SEARCH_DIRS = [root / "assets" / "public"]
-    os.environ.pop("FROG_ASSETS", None)
 art = assets.load_assets()
 portrait = art.folder / "icon.png" if art.folder else None  # optional square picture, fills the tile
 
