@@ -347,7 +347,7 @@ class PetWindow(QWidget):
             target = menu
             if skill.group:
                 target = submenus.get(skill.group) or submenus.setdefault(skill.group, menu.addMenu(skill.group))
-            act = target.addAction(skill.label)
+            act = target.addAction(skill.label_for(paths))
             act.triggered.connect(lambda _=False, s=skill: self.run_skill(s, paths))
         system.activate_app()
         menu.exec(where)

@@ -30,6 +30,10 @@ class Skill:
     def accepts(self, paths: list[Path]) -> bool:
         raise NotImplementedError
 
+    def label_for(self, paths: list[Path]) -> str:
+        """Menu text for these files; override when wording depends on what was dropped."""
+        return self.label
+
     def run(self, paths: list[Path]) -> SkillResult:
         raise NotImplementedError
 

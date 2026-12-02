@@ -164,7 +164,7 @@ def best_jpeg_under(im: Image.Image, limit: int, lo: int = 40, hi: int = 92) -> 
 
 
 class StripMetadata(ImageSkill):
-    label = "Remove location & metadata"
+    label = "Remove location && metadata"  # "&&" = a literal "&" in Qt menus
 
     def accepts(self, paths: list[Path]) -> bool:
         return super().accepts(paths) and all(p.suffix.lower() != ".gif" for p in paths)
@@ -197,6 +197,9 @@ class StripMetadata(ImageSkill):
 
 class ImagesToPdf(ImageSkill):
     label = "Combine into a PDF"
+
+    def label_for(self, paths: list[Path]) -> str:
+        return "Save as PDF" if len(paths) == 1 else self.label
 
     def run(self, paths: list[Path]) -> SkillResult:
         pages = [flatten_rgb(upright(open_image(p))) for p in paths]
