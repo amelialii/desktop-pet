@@ -1,0 +1,449 @@
+"""The frog window: animation, code-driven effects (breathing, squash, dangle, jitter),
+mouse handling, file drops, and running skills in the background."""
+from __future__ import annotations
+
+import math
+import random
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QGuiApplication, QPainter, QTransform
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
+
+from . import personality as P
+from . import system
+from .assets import Animation, AssetSet
+from .bubble import Bubble
+from .skills import Skill, SkillResult, skills_for
+from .skills.text import clean_url
+
+SIZES = {"Small": 150, "Medium": 210, "Large": 290}  # on-screen canvas size in points
+WINDOW_PAD = 1.45  # window is bigger than the frog so spins/dangles aren't clipped
+
+# Code effects: name -> duration in seconds
+EFFECTS = {"squash": 0.45, "boing": 0.4, "shake": 0.7, "spin": 0.75, "hop": 0.45}
+
+
+class _JobSignals(QObject):
+    done = Signal(object)
+    failed = Signal(str)
+
+
+class _Job(QRunnable):
+    """Runs a skill on a worker thread so the frog keeps animating."""
+
+    def __init__(self, skill: Skill, paths: list[Path]):
+        super().__init__()
+        self.setAutoDelete(False)
+        self.skill, self.paths = skill, paths
+        self.signals = _JobSignals()
+
+    def run(self) -> None:
+        try:
+            self.signals.done.emit(self.skill.run(self.paths))
+        except Exception as e:
+            self.signals.failed.emit(str(e) or type(e).__name__)
+
+
+class PetWindow(QWidget):
+    def __init__(self, assets: AssetSet, settings: QSettings):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)  # don't vanish when another app is focused
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAcceptDrops(True)
+
+        self.assets, self.settings = assets, settings
+        self.level = int(settings.value("personality", 1))
+        self.size_name = str(settings.value("size", "Medium"))
+        if self.size_name not in SIZES:
+            self.size_name = "Medium"
+        self.bubble = Bubble()
+        self.pool = QThreadPool.globalInstance()
+        self.jobs: set[_Job] = set()
+
+        self.t0 = time.monotonic()
+        self.mode = "idle"  # idle | react | working
+        self.anim: Animation = assets.get("idle")
+        self.anim_start = self.t0
+        self.anim_once = False
+        self.effects: dict[str, float] = {}
+        self.hovering = False  # a file is being dragged over us
+        self.dragging = False  # we're being carried
+        self.press_global: QPoint | None = None
+        self.press_offset = QPoint()
+        self.last_transform = QTransform()
+        self.next_random = self._schedule_random()
+
+        self._apply_size()
+        self._restore_position()
+        self.timer = QTimer(self, timeout=self._tick)
+        self.timer.start(16)
+
+    # --- layout ----------------------------------------------------------------
+
+    def _apply_size(self) -> None:
+        self.disp = SIZES[self.size_name]
+        self._scaled_cache: dict = {}
+        side = int(self.disp * WINDOW_PAD)
+        self.setFixedSize(side, side)
+        x = (side - self.disp) / 2
+        y = side - self.disp - side * 0.02
+        self.frog_rect = QRectF(x, y, self.disp, self.disp)
+
+    def _restore_position(self) -> None:
+        pos = self.settings.value("pos")
+        if isinstance(pos, QPoint) and any(s.availableGeometry().contains(pos) for s in QGuiApplication.screens()):
+            self.move(pos)
+        else:
+            g = QGuiApplication.primaryScreen().availableGeometry()
+            self.move(g.right() - self.width() - 40, g.bottom() - self.height())
+
+    def bubble_anchor(self) -> QPoint:
+        top = self.frog_rect.top() + self.disp * 0.1
+        return self.mapToGlobal(QPoint(int(self.frog_rect.center().x()), int(top)))
+
+    def say(self, text: str, ms: int = 3500, on_click=None) -> None:
+        self.bubble.say(text, self.bubble_anchor(), ms, on_click)
+
+    def moveEvent(self, event) -> None:
+        if self.bubble.isVisible():
+            self.bubble.follow(self.bubble_anchor())
+        super().moveEvent(event)
+
+    # --- animation state ------------------------------------------------------
+
+    def play(self, anim: Animation | None, once: bool = False) -> None:
+        self.anim = anim or self.assets.get("idle")
+        self.anim_start = time.monotonic()
+        self.anim_once = once
+
+    def react(self) -> None:
+        """Happy reaction: a laugh clip if we have one, else a hop."""
+        if self.mode == "working":
+            return
+        laugh = self.assets.pick("laugh")
+        if laugh:
+            self.mode = "react"
+            self.play(laugh, once=True)
+        else:
+            self.effect("hop")
+
+    def fail(self, message: str) -> None:
+        self.effect("shake")
+        fail_anim = self.assets.get("fail")
+        if fail_anim:
+            self.mode = "react"
+            self.play(fail_anim, once=True)
+        self.say(f"{P.line('fail', self.level)}\n{message}", ms=5000)
+
+    def effect(self, name: str) -> None:
+        self.effects[name] = time.monotonic()
+
+    def _schedule_random(self) -> float | None:
+        span = P.RANDOM_REACT_EVERY[self.level]
+        return time.monotonic() + random.uniform(*span) if span else None
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        if self.anim_once and now - self.anim_start >= self.anim.duration:
+            self.mode = "working" if self.mode == "working" else "idle"
+            self.play(self._base_anim())
+        for name, start in list(self.effects.items()):
+            if now - start > EFFECTS[name]:
+                del self.effects[name]
+        if self.next_random and now >= self.next_random:
+            if self.mode == "idle" and not self.dragging and not self.hovering:
+                if random.random() < P.SPIN_CHANCE[self.level]:
+                    self.effect("spin")
+                else:
+                    self.react()
+            self.next_random = self._schedule_random()
+        # Full 60fps only while something is moving fast; gentle breathing looks fine at 15fps
+        # and keeps an always-on pet light on CPU.
+        busy = self.dragging or self.hovering or self.mode != "idle" or self.effects
+        self.timer.setInterval(16 if busy else 66)
+        self.update()
+
+    def _base_anim(self) -> Animation:
+        if self.mode == "working":
+            return self.assets.get("working") or self.assets.get("idle")
+        return self.assets.get("idle")
+
+    # --- drawing ----------------------------------------------------------------
+
+    def current_pixmap(self):
+        if self.dragging and (dragged := self.assets.get("dragged")):
+            return dragged.frame_at(time.monotonic() - self.anim_start)
+        return self.anim.frame_at(time.monotonic() - self.anim_start, once=self.anim_once)
+
+    def _transform(self) -> QTransform:
+        now = time.monotonic()
+        t = now - self.t0
+        r = self.frog_rect
+        sx = sy = 1.0
+        rot = dx = dy = 0.0
+        pivot = QPointF(r.center().x(), r.bottom())  # feet
+
+        breathe = math.sin(t * 2 * math.pi / 3.2)
+        sy *= 1 + 0.012 * breathe
+        sx *= 1 - 0.006 * breathe
+
+        if self.hovering:  # a file is hovering: lean in, excited
+            s = 1.07 + 0.015 * math.sin(t * 14)
+            sx, sy = sx * s, sy * s
+            rot += 3 * math.sin(t * 7)
+        if self.dragging:  # carried by the scruff: dangle from the head
+            pivot = QPointF(r.center().x(), r.top() + self.disp * 0.15)
+            rot += 8 * math.sin(t * 7)
+            sy *= 1.04
+            sx *= 0.97
+        if self.mode == "working":
+            j = P.WORK_JITTER[self.level]
+            dx += random.uniform(-j, j)
+            dy -= abs(math.sin(t * 10)) * j * 1.5
+
+        for name, start in self.effects.items():
+            p = min(1.0, (now - start) / EFFECTS[name])
+            if name in ("squash", "boing"):
+                amp = 0.18 if name == "squash" else 0.1
+                a = amp * (1 - p) * math.cos(p * 3 * math.pi)
+                sy *= 1 - a
+                sx *= 1 + a * 0.6
+            elif name == "shake":
+                dx += math.sin(p * 40) * 9 * (1 - p)
+            elif name == "spin":
+                pivot = r.center()
+                rot += 360 * (1 - (1 - p) ** 3)
+            elif name == "hop":
+                dy -= math.sin(p * math.pi) * self.disp * 0.12
+
+        tr = QTransform()
+        tr.translate(pivot.x() + dx, pivot.y() + dy)
+        tr.rotate(rot)
+        tr.scale(sx, sy)
+        tr.translate(-pivot.x(), -pivot.y())
+        return tr
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.Antialiasing)
+        self.last_transform = self._transform()
+        p.setTransform(self.last_transform)
+        pm = self._scaled(self.current_pixmap())
+        p.drawPixmap(self.frog_rect, pm, QRectF(pm.rect()))
+
+    def _scaled(self, pm):
+        """Frames resized to on-screen size once, so each repaint is a cheap draw, not a resample."""
+        px = round(self.disp * self.devicePixelRatioF())
+        key = (pm.cacheKey(), px)
+        if key not in self._scaled_cache:
+            self._scaled_cache[key] = pm.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        return self._scaled_cache[key]
+
+    def _hit(self, pos: QPointF) -> bool:
+        """True if `pos` (widget coords) is on a visible part of the frog, not empty space."""
+        inv, ok = self.last_transform.inverted()
+        if not ok:
+            return True
+        local = inv.map(pos)
+        if not self.frog_rect.contains(local):
+            return False
+        pm = self.current_pixmap()
+        fx = int((local.x() - self.frog_rect.left()) / self.disp * pm.width())
+        fy = int((local.y() - self.frog_rect.top()) / self.disp * pm.height())
+        img = pm.toImage()
+        return img.valid(fx, fy) and img.pixelColor(fx, fy).alpha() > 40
+
+    # --- mouse ----------------------------------------------------------------
+
+    def mousePressEvent(self, e) -> None:
+        if e.button() != Qt.LeftButton:
+            return
+        if not self._hit(e.position()):
+            e.ignore()
+            return
+        self.press_global = e.globalPosition().toPoint()
+        self.press_offset = self.press_global - self.pos()
+
+    def mouseMoveEvent(self, e) -> None:
+        if self.press_global is None:
+            return
+        g = e.globalPosition().toPoint()
+        if not self.dragging and (g - self.press_global).manhattanLength() > 4:
+            self.dragging = True
+            self.anim_start = time.monotonic()
+            if self.mode != "working" and (msg := P.line("dragged", self.level)):
+                self.say(msg, ms=1500)
+        if self.dragging:
+            self.move(g - self.press_offset)
+
+    def mouseReleaseEvent(self, e) -> None:
+        if self.dragging:
+            self.dragging = False
+            self.effect("squash")
+            self.settings.setValue("pos", self.pos())
+        elif self.press_global is not None:
+            self.effect("boing")
+            if self.mode == "idle" and (msg := P.line("poke", self.level)):
+                self.say(msg, ms=1500)
+        self.press_global = None
+
+    def mouseDoubleClickEvent(self, e) -> None:
+        if self._hit(e.position()):
+            self.react()
+
+    def contextMenuEvent(self, e) -> None:
+        menu = QMenu()
+        self.populate_menu(menu)
+        system.activate_app()
+        menu.exec(e.globalPos())
+
+    # --- file drops ---------------------------------------------------------------
+
+    @staticmethod
+    def _paths(mime) -> list[Path]:
+        if not mime.hasUrls():
+            return []
+        paths = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
+        return [p for p in paths if p.is_file()]
+
+    def dragEnterEvent(self, e) -> None:
+        if self._paths(e.mimeData()):
+            e.acceptProposedAction()
+            self.hovering = True
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e) -> None:
+        e.acceptProposedAction()
+
+    def dragLeaveEvent(self, _e) -> None:
+        self.hovering = False
+
+    def dropEvent(self, e) -> None:
+        paths = self._paths(e.mimeData())
+        e.acceptProposedAction()
+        self.hovering = False
+        self.effect("squash")  # gulp
+        # Open the menu after the drop finishes, or macOS keeps the drag session stuck.
+        QTimer.singleShot(0, lambda: self.offer_skills(paths, QCursor.pos()))
+
+    def offer_skills(self, paths: list[Path], where: QPoint) -> None:
+        skills = skills_for(paths)
+        if not skills:
+            self.effect("shake")
+            self.say(P.line("cant_eat", self.level))
+            return
+        menu = QMenu()
+        noun = paths[0].name if len(paths) == 1 else f"{len(paths)} files"
+        header = menu.addAction(noun)
+        header.setEnabled(False)
+        menu.addSeparator()
+        submenus: dict[str, QMenu] = {}
+        for skill in skills:
+            target = menu
+            if skill.group:
+                target = submenus.get(skill.group) or submenus.setdefault(skill.group, menu.addMenu(skill.group))
+            act = target.addAction(skill.label)
+            act.triggered.connect(lambda _=False, s=skill: self.run_skill(s, paths))
+        system.activate_app()
+        menu.exec(where)
+
+    def run_skill(self, skill: Skill, paths: list[Path]) -> None:
+        if self.mode == "working":
+            self.say(P.line("busy", self.level))
+            return
+        self.mode = "working"
+        self.play(self._base_anim())
+        self.say(P.line("working", self.level), ms=60_000)
+        job = _Job(skill, paths)
+        self.jobs.add(job)
+        job.signals.done.connect(lambda result, j=job: self._job_done(j, result))
+        job.signals.failed.connect(lambda msg, j=job: self._job_failed(j, msg))
+        self.pool.start(job)
+
+    def _job_done(self, job: _Job, result: SkillResult) -> None:
+        self.jobs.discard(job)
+        self.mode = "idle"
+        self.play(self._base_anim())
+        on_click = None
+        if result.outputs:
+            first = result.outputs[0]
+            on_click = lambda: system.reveal(first)
+            self.react()
+        self.say(f"{P.line('done', self.level)}\n{result.message}", ms=6000, on_click=on_click)
+
+    def _job_failed(self, job: _Job, message: str) -> None:
+        self.jobs.discard(job)
+        self.mode = "idle"
+        self.play(self._base_anim())
+        self.fail(message)
+
+    # --- menu (shared by right-click and the menu bar icon) ------------------------
+
+    def clean_clipboard_link(self) -> None:
+        cb = QGuiApplication.clipboard()
+        text = cb.text()
+        cleaned = clean_url(text)
+        if cleaned is None:
+            self.fail("there's no link in your clipboard")
+        elif cleaned == text.strip():
+            self.say(P.line("link_already_clean", self.level))
+        else:
+            cb.setText(cleaned)
+            self.react()
+            short = cleaned if len(cleaned) <= 60 else cleaned[:57] + "…"
+            self.say(f"{P.line('link_cleaned', self.level)}\n{short}", ms=5000)
+
+    def set_level(self, level: int) -> None:
+        self.level = level
+        self.settings.setValue("personality", level)
+        self.next_random = self._schedule_random()
+        if level == 2:
+            self.effect("spin")
+        self.say(P.line("level", level))
+
+    def set_size(self, name: str) -> None:
+        bottom_centre = self.geometry().center().x(), self.geometry().bottom()
+        self.size_name = name
+        self.settings.setValue("size", name)
+        self._apply_size()
+        self.move(bottom_centre[0] - self.width() // 2, bottom_centre[1] - self.height() + 1)
+        self.settings.setValue("pos", self.pos())
+
+    def toggle_visible(self) -> None:
+        if self.isVisible():
+            self.bubble.hide()
+            self.hide()
+        else:
+            self.show()
+            system.prepare_window(self)
+
+    def populate_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        menu.addAction("Clean link in clipboard", self.clean_clipboard_link)
+        menu.addSeparator()
+
+        personality = menu.addMenu("Personality")
+        group = QActionGroup(personality)
+        for i, name in enumerate(P.LEVELS):
+            act = QAction(name, personality, checkable=True, checked=(i == self.level))
+            act.triggered.connect(lambda _=False, i=i: self.set_level(i))
+            group.addAction(act)
+            personality.addAction(act)
+
+        size = menu.addMenu("Size")
+        sgroup = QActionGroup(size)
+        for name in SIZES:
+            act = QAction(name, size, checkable=True, checked=(name == self.size_name))
+            act.triggered.connect(lambda _=False, n=name: self.set_size(n))
+            sgroup.addAction(act)
+            size.addAction(act)
+
+        menu.addSeparator()
+        menu.addAction("Hide frog" if self.isVisible() else "Show frog", self.toggle_visible)
+        menu.addSeparator()
+        menu.addAction("Quit", QApplication.quit)

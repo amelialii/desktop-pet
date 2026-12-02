@@ -1,2 +1,7 @@
 .DS_Store
 /references
+.venv/
+__pycache__/
+*.pyc
+# frames made from art you don't own (e.g. the 奶蛙 reference GIFs) stay local
+/assets/private/
