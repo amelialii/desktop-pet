@@ -51,6 +51,21 @@ LINES = {
         ["normal mode"],
         ["UNHINGED MODE ACTIVATED"],
     ],
+    "focus_start": [
+        ["focus time."],
+        ["ok, reading time! you focus too", "let's focus"],
+        ["BOOK. NOW. LOCK IN", "no more scrolling. READ"],
+    ],
+    "focus_done": [
+        ["time for a break."],
+        ["nice work! break time", "done! go stretch"],
+        ["FREEDOM!!! STAND UP", "BOOK CLOSED. GO TOUCH GRASS"],
+    ],
+    "break_done": [
+        ["break's over."],
+        ["break's over, ready?", "back to it?"],
+        ["BREAK OVER. GET BACK HERE", "the book is calling you"],
+    ],
     "link_cleaned": [
         ["link cleaned."],
         ["cleaned your link!", "trackers removed"],

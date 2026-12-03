@@ -5,9 +5,11 @@ An asset set is a folder of animation folders:
     assets/private/milkfrog/
         idle/    0000.png 0001.png ... anim.json   <- required
         laugh1/  ...                                <- any "laugh*" = happy reaction
+        reading/ ...                                <- Pomodoro focus time
         dragged/ working/ fail/ sleep/              <- optional, code effects fill in if missing
 
-anim.json: {"fps": 10, "loop": true, "pingpong": false}
+anim.json: {"fps": 10, "loop": true, "pingpong": false}, plus an optional "order" list of
+frame numbers to play (for holding or repeating frames without extra files).
 """
 from __future__ import annotations
 
@@ -33,10 +35,11 @@ class Animation:
     fps: float = 10.0
     loop: bool = True
     pingpong: bool = False
+    order: list[int] | None = None  # which frames to show, in order; default is all of them
 
     def __post_init__(self) -> None:
-        order = list(range(len(self.frames)))
-        if self.pingpong and len(order) > 2:
+        order = self.order or list(range(len(self.frames)))
+        if not self.order and self.pingpong and len(order) > 2:
             order += order[-2:0:-1]
         self.order = order
         self.bounds = visible_bounds(self.frames)
@@ -106,6 +109,7 @@ class AssetSet:
                 fps=float(meta.get("fps", 10)),
                 loop=bool(meta.get("loop", True)),
                 pingpong=bool(meta.get("pingpong", False)),
+                order=meta.get("order"),
             )
         return cls(folder.name, anims, folder)
 

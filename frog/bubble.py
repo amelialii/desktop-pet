@@ -69,6 +69,6 @@ class Bubble(QWidget):
         p.drawText(QRectF(PAD_X, PAD_Y, w - 2 * PAD_X, h - 2 * PAD_Y), Qt.TextWordWrap | Qt.AlignCenter, self.text_full)
 
     def mousePressEvent(self, _event) -> None:
+        self.hide()  # first, so a bubble opened by the click stays up
         if self.on_click:
             self.on_click()
-        self.hide()

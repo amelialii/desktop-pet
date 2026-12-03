@@ -33,7 +33,8 @@ The frog appears near the bottom-right of your screen, with an icon in the menu 
 | Drag it | Dangles, then squishes when dropped (position is remembered) |
 | Click / double-click it | Boing / laughs |
 | Drop image(s) on it | Menu: Convert to JPG/PNG, Shrink to under 1/2/5/10 MB, Save as / Combine into a PDF |
-| Right-click it or the menu bar icon | Clean link in clipboard, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
+| Right-click → Pomodoro | Sits down and reads for 25 or 50 minutes, then tells you to take a break. A small timer shows the countdown, with restart, pause, end and close |
+| Right-click it or the menu bar icon | Pomodoro, Clean link in clipboard, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
 
 New files are written next to the original (`photo-small.jpg`, `photo.pdf`, …). Originals are never changed.
 Click the "done" bubble to show the result in Finder.
@@ -46,6 +47,8 @@ frog/app.py             start-up + menu bar icon
 frog/pet.py             the frog window: animation, effects, mouse, drops, running skills
 frog/bubble.py          speech bubble
 frog/assets.py          loads animation folders (or draws a placeholder blob frog)
+frog/pomodoro.py        the focus/break clock
+frog/timer_panel.py     the countdown panel and its buttons
 frog/personality.py     lines and behaviour per personality level — edit freely
 frog/system.py          Mac-specific bits (no Dock icon, all Spaces, reveal in Finder)
 frog/skills/            one class per skill; add new ones to skills/__init__.py
@@ -54,7 +57,7 @@ tools/import_gif.py     turns GIFs / frame folders into animation folders
 
 ## Art
 
-Animations are folders of PNG frames plus an `anim.json` (`fps`, `loop`, `pingpong`), all on the same
+Animations are folders of PNG frames plus an `anim.json` (`fps`, `loop`, `pingpong`, optional `order`), all on the same
 square canvas with the feet on the same baseline. The app loads the first set it finds in
 `assets/private/*`, then `assets/public/*`, else draws a placeholder.
 
@@ -62,6 +65,7 @@ square canvas with the feet on the same baseline. The app loads the first set it
 |---|---|
 | `idle` | required, the default loop |
 | `laugh*` | happy reactions (double-click, skill done, random) — any number |
+| `reading` | Pomodoro focus time (stays in `idle` if missing) |
 | `dragged`, `working`, `fail` | optional; code effects cover them if missing |
 
 A set can also have a `tray.png` (black shape on transparent: the menu bar icon, tinted by macOS) and a square `icon.png` (the app icon).

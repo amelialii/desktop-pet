@@ -15,14 +15,20 @@ from . import personality as P
 from . import system
 from .assets import Animation, AssetSet
 from .bubble import Bubble
+from .pomodoro import FOCUS_CHOICES, Pomodoro
 from .skills import Skill, SkillResult, skills_for
 from .skills.text import clean_url
+from .timer_panel import TimerPanel
 
 SIZES = {"Small": 150, "Medium": 210, "Large": 290}  # on-screen canvas size in points
 WINDOW_PAD = 1.45  # window is bigger than the frog so spins/dangles aren't clipped
 
 # Code effects: name -> duration in seconds
 EFFECTS = {"squash": 0.45, "boing": 0.4, "shake": 0.7, "spin": 0.75, "hop": 0.45}
+
+MORPH_TIME = 0.7   # seconds to turn from one resting pose into another (standing <-> reading)
+MORPH_SWAP = 0.34  # how far through that the old drawing becomes the new one, at the squashed point
+MORPH_FADE = 0.06  # overlap on either side of the swap where both are drawn
 
 
 class _JobSignals(QObject):
@@ -69,6 +75,12 @@ class PetWindow(QWidget):
         self.anim_start = self.t0
         self.anim_once = False
         self.effects: dict[str, float] = {}
+        self.morph_start: float | None = None
+        self.morph_from = None  # (frame, its Animation) we're turning from
+        self.pomodoro = Pomodoro()
+        self.panel = TimerPanel(self.pomodoro, self._panel_button)
+        self.panel_above = True
+        self.frozen_at: float | None = None  # reading is held on this moment while paused
         self.hovering = False  # a file is being dragged over us
         self.dragging = False  # we're being carried
         self.press_global: QPoint | None = None
@@ -141,11 +153,32 @@ class PetWindow(QWidget):
         wy = min(max(self.frog_pos.y(), area.top()), area.bottom() + 1 - self.height())
         self.shift = QPointF(self.frog_pos.x() - wx, self.frog_pos.y() - wy)
         self.move(int(wx), int(wy))
-        if self.bubble.isVisible():
-            self.bubble.follow(self.bubble_anchor())
+        self._follow()
         self.update()
 
+    def _follow(self) -> None:
+        """Keep the timer panel and speech bubble next to the frog."""
+        if self.panel.isVisible():
+            self._place_panel()
+        if self.bubble.isVisible():
+            self.bubble.follow(self.bubble_anchor())
+
+    def _place_panel(self) -> None:
+        # Uses the resting pose, so a laugh doesn't bump the panel around.
+        body = self.body_rect(self._base_anim())
+        top = body.top()
+        if self.morph_start is not None:  # glide to the new head height
+            q = min(1.0, (time.monotonic() - self.morph_start) / MORPH_TIME)
+            old = self.body_rect(self.morph_from[1]).top()
+            top = old + (top - old) * q * q * (3 - 2 * q)
+        x = int(body.center().x())
+        at = self.mapToGlobal(QPoint(x, int(top)))
+        feet = self.mapToGlobal(QPoint(x, int(body.bottom())))
+        self.panel_above = self.panel.follow(at, feet, self._screen_area(self.mapToGlobal(body.center().toPoint())))
+
     def bubble_anchor(self) -> QPoint:
+        if self.panel.isVisible() and self.panel_above:
+            return QPoint(self.panel.geometry().center().x(), self.panel.y() - 2)
         top = self.frog_rect.top() + self.disp * 0.1
         return self.mapToGlobal(QPoint(int(self.frog_rect.center().x()), int(top)))
 
@@ -153,25 +186,48 @@ class PetWindow(QWidget):
         self.bubble.say(text, self.bubble_anchor(), ms, on_click)
 
     def moveEvent(self, event) -> None:
-        if self.bubble.isVisible():
-            self.bubble.follow(self.bubble_anchor())
+        self._follow()
         super().moveEvent(event)
 
     # --- animation state ------------------------------------------------------
 
     def play(self, anim: Animation | None, once: bool = False) -> None:
-        self.anim = anim or self.assets.get("idle")
+        anim = anim or self.assets.get("idle")
+        if self.morph_start is not None and anim is not self.anim:
+            self.morph_start = None  # something else took over
+        self.anim = anim
         self.anim_start = time.monotonic()
         self.anim_once = once
         if self.isVisible():  # e.g. a wide laugh next to an edge: step back inside the wall
             self.place(self.frog_pos)
+
+    def rest(self) -> None:
+        """Go back to the resting look without restarting it if it's already showing."""
+        if self.anim is not self._base_anim() or self.anim_once:
+            self.play(self._base_anim())
+
+    def morph_to_rest(self) -> None:
+        """Squash down, swap drawings while squashed, spring back up in the new pose."""
+        target = self._base_anim()
+        if target is self.anim and not self.anim_once:
+            return
+        old = (self.current_pixmap(), self.anim)
+        if self.mode == "react":
+            self.mode = "idle"
+        self.effects.clear()
+        self.play(target)
+        self.morph_from, self.morph_start = old, time.monotonic()
+
+    @property
+    def focusing(self) -> bool:
+        return self.pomodoro.phase == "focus"
 
     def react(self) -> None:
         """Happy reaction: a laugh clip if we have one, else a hop."""
         if self.mode == "working":
             return
         laugh = self.assets.pick("laugh")
-        if laugh:
+        if laugh and not self.focusing:  # no standing up mid-book
             self.mode = "react"
             self.play(laugh, once=True)
         else:
@@ -180,7 +236,7 @@ class PetWindow(QWidget):
     def fail(self, message: str) -> None:
         self.effect("shake")
         fail_anim = self.assets.get("fail")
-        if fail_anim:
+        if fail_anim and not self.focusing:
             self.mode = "react"
             self.play(fail_anim, once=True)
         self.say(f"{P.line('fail', self.level)}\n{message}", ms=5000)
@@ -197,11 +253,20 @@ class PetWindow(QWidget):
         if self.anim_once and now - self.anim_start >= self.anim.duration:
             self.mode = "working" if self.mode == "working" else "idle"
             self.play(self._base_anim())
+        if self.morph_start is not None and now - self.morph_start >= MORPH_TIME:
+            self.morph_start = self.morph_from = None
+            self._follow()
+        if self.morph_start is not None:
+            self._follow()
+        if self.panel.isVisible():
+            self.panel.refresh()
+        if self.pomodoro.finished and not self.dragging:
+            self._pomodoro_next()
         for name, start in list(self.effects.items()):
             if now - start > EFFECTS[name]:
                 del self.effects[name]
         if self.next_random and now >= self.next_random:
-            if self.mode == "idle" and not self.dragging and not self.hovering:
+            if self.mode == "idle" and not self.focusing and not self.dragging and not self.hovering:
                 if random.random() < P.SPIN_CHANCE[self.level]:
                     self.effect("spin")
                 else:
@@ -209,18 +274,22 @@ class PetWindow(QWidget):
             self.next_random = self._schedule_random()
         # Full 60fps only while something is moving fast; gentle breathing looks fine at 15fps
         # and keeps an always-on pet light on CPU.
-        busy = self.dragging or self.hovering or self.mode != "idle" or self.effects
+        busy = self.dragging or self.hovering or self.mode != "idle" or self.effects or self.morph_start
         self.timer.setInterval(16 if busy else 66)
         self.update()
 
     def _base_anim(self) -> Animation:
-        if self.mode == "working":
-            return self.assets.get("working") or self.assets.get("idle")
+        if self.focusing and (reading := self.assets.get("reading")):
+            return reading
+        if self.mode == "working" and (working := self.assets.get("working")):
+            return working
         return self.assets.get("idle")
 
     # --- drawing ----------------------------------------------------------------
 
     def current_pixmap(self):
+        if self.frozen_at is not None and self.anim is self.assets.get("reading"):
+            return self.anim.frame_at(self.frozen_at - self.anim_start)
         if self.dragging and (dragged := self.assets.get("dragged")):
             return dragged.frame_at(time.monotonic() - self.anim_start)
         return self.anim.frame_at(time.monotonic() - self.anim_start, once=self.anim_once)
@@ -279,8 +348,47 @@ class PetWindow(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         self.last_transform = self._transform()
         p.setTransform(self.last_transform)
-        pm = self._scaled(self.current_pixmap())
+        if self.morph_start is not None:
+            self._paint_morph(p)
+            return
+        self._draw_frame(p, self.current_pixmap())
+
+    def _draw_frame(self, p: QPainter, frame) -> None:
+        pm = self._scaled(frame)
         p.drawPixmap(self.frog_rect, pm, QRectF(pm.rect()))
+
+    def _paint_morph(self, p: QPainter) -> None:
+        """Both poses are stretched to the same in-between body box, so the outline flows
+        from one shape into the other instead of jumping."""
+        q = min(1.0, (time.monotonic() - self.morph_start) / MORPH_TIME)
+        frame, old_anim = self.morph_from
+        a, b = self.body_rect(old_anim), self.body_rect(self.anim)
+        low_w = max(a.width(), b.width()) * 1.06  # the squashed shape they meet at
+        low_h = min(a.height(), b.height()) * 0.66
+        if q < MORPH_SWAP:
+            k = q / MORPH_SWAP
+            k = k * k * (3 - 2 * k)
+            w, h = a.width() + (low_w - a.width()) * k, a.height() + (low_h - a.height()) * k
+            cx = a.center().x() + (b.center().x() - a.center().x()) * k
+        else:
+            k = (q - MORPH_SWAP) / (1 - MORPH_SWAP)
+            k = 1 - math.exp(-5 * k) * math.cos(2.5 * math.pi * k)  # springy: overshoots, then settles
+            w, h = low_w + (b.width() - low_w) * k, low_h + (b.height() - low_h) * k
+            cx = b.center().x()
+        new_alpha = min(1.0, max(0.0, (q - MORPH_SWAP + MORPH_FADE) / (2 * MORPH_FADE)))
+        base = p.transform()
+        for body, pm, alpha in ((a, frame, min(1.0, 2 * (1 - new_alpha))), (b, self.current_pixmap(), min(1.0, 2 * new_alpha))):
+            if alpha <= 0:
+                continue
+            p.save()
+            t = QTransform()
+            t.translate(cx, body.bottom())
+            t.scale(w / body.width(), h / body.height())
+            t.translate(-body.center().x(), -body.bottom())
+            p.setTransform(t * base)
+            p.setOpacity(alpha)
+            self._draw_frame(p, pm)
+            p.restore()
 
     def _scaled(self, pm):
         """Frames resized to on-screen size once, so each repaint is a cheap draw, not a resample."""
@@ -321,7 +429,8 @@ class PetWindow(QWidget):
         g = e.globalPosition().toPoint()
         if not self.dragging and (g - self.press_global).manhattanLength() > 4:
             self.dragging = True
-            self.anim_start = time.monotonic()
+            if self.assets.get("dragged"):
+                self.anim_start = time.monotonic()
             if self.mode != "working" and (msg := P.line("dragged", self.level)):
                 self.say(msg, ms=1500)
         if self.dragging:
@@ -334,7 +443,7 @@ class PetWindow(QWidget):
             self.settings.setValue("pos", self.frog_pos)
         elif self.press_global is not None:
             self.effect("boing")
-            if self.mode == "idle" and (msg := P.line("poke", self.level)):
+            if self.mode == "idle" and not self.focusing and (msg := P.line("poke", self.level)):
                 self.say(msg, ms=1500)
         self.press_global = None
 
@@ -404,7 +513,7 @@ class PetWindow(QWidget):
             self.say(P.line("busy", self.level))
             return
         self.mode = "working"
-        self.play(self._base_anim())
+        self.rest()
         self.say(P.line("working", self.level), ms=60_000)
         job = _Job(skill, paths)
         self.jobs.add(job)
@@ -415,7 +524,7 @@ class PetWindow(QWidget):
     def _job_done(self, job: _Job, result: SkillResult) -> None:
         self.jobs.discard(job)
         self.mode = "idle"
-        self.play(self._base_anim())
+        self.rest()
         on_click = None
         if result.outputs:
             first = result.outputs[0]
@@ -426,8 +535,88 @@ class PetWindow(QWidget):
     def _job_failed(self, job: _Job, message: str) -> None:
         self.jobs.discard(job)
         self.mode = "idle"
-        self.play(self._base_anim())
+        self.rest()
         self.fail(message)
+
+    # --- Pomodoro -------------------------------------------------------------------
+
+    def start_focus(self, minutes: int | None = None) -> None:
+        self.frozen_at = None
+        self.pomodoro.start_focus(minutes)
+        self._timer_changed(P.line("focus_start", self.level))
+
+    def end_phase(self) -> None:
+        """Focus -> break -> waiting for you to start the next focus."""
+        self.frozen_at = None
+        if self.focusing:
+            self.pomodoro.start_break()
+            self._timer_changed(P.line("focus_done", self.level), ms=8000)
+        else:
+            self.pomodoro.end_break()
+            self.effect("hop")
+            self._timer_changed(P.line("break_done", self.level), ms=8000)
+
+    def toggle_pause(self) -> None:
+        if self.pomodoro.phase == "ready":
+            self.start_focus()
+        elif self.pomodoro.paused:
+            self.pomodoro.resume()
+            if self.frozen_at is not None:  # carry on from the same page
+                self.anim_start += time.monotonic() - self.frozen_at
+                self.frozen_at = None
+        else:
+            self.pomodoro.pause()
+            self.frozen_at = time.monotonic()
+        self.panel.refresh()
+
+    def restart_phase(self) -> None:
+        if self.pomodoro.paused:
+            self.toggle_pause()
+        self.pomodoro.restart()
+        self.panel.refresh()
+
+    def close_timer(self) -> None:
+        """Back to the normal standing frog."""
+        self.frozen_at = None
+        self.pomodoro.close()
+        self.panel.hide()
+        self.bubble.hide()
+        self.morph_to_rest()
+
+    def _panel_button(self, name: str) -> None:
+        {"play": self.toggle_pause, "pause": self.toggle_pause, "restart": self.restart_phase,
+         "end": self.end_phase, "close": self.close_timer}[name]()
+
+    def _timer_changed(self, text: str, ms: int = 3500) -> None:
+        self.morph_to_rest()
+        if self.isVisible():
+            self.panel.open()
+            self._place_panel()
+            self.say(text, ms=ms)
+
+    def _pomodoro_next(self) -> None:
+        """The clock ran out: move on, and make sure it gets noticed."""
+        if not self.isVisible():
+            self.toggle_visible()
+        QApplication.beep()
+        self.end_phase()
+
+    def _pomodoro_menu(self, menu: QMenu) -> None:
+        pomo = menu.addMenu("Pomodoro")
+        t = self.pomodoro
+        if not t.phase:
+            for focus, rest in FOCUS_CHOICES.items():
+                pomo.addAction(f"Focus {focus} min, break {rest}", lambda m=focus: self.start_focus(m))
+            return
+        pomo.addAction(f"{t.label()} {t.clock()}").setEnabled(False)
+        pomo.addSeparator()
+        if t.phase == "ready":
+            pomo.addAction("Start", self.toggle_pause)
+        else:
+            pomo.addAction("Pause" if t.running else "Resume", self.toggle_pause)
+            pomo.addAction("Restart", self.restart_phase)
+            pomo.addAction("End focus, take a break" if t.phase == "focus" else "End break", self.end_phase)
+        pomo.addAction("Close timer", self.close_timer)
 
     # --- menu (shared by right-click and the menu bar icon) ------------------------
 
@@ -465,14 +654,19 @@ class PetWindow(QWidget):
     def toggle_visible(self) -> None:
         if self.isVisible():
             self.bubble.hide()
+            self.panel.hide()
             self.hide()
         else:
             self.show()
             system.prepare_window(self)
+            if self.pomodoro.phase:
+                self.panel.open()
+                self._place_panel()
 
     def populate_menu(self, menu: QMenu) -> None:
         menu.clear()
         menu.addAction("Clean link in clipboard", self.clean_clipboard_link)
+        self._pomodoro_menu(menu)
         menu.addSeparator()
 
         personality = menu.addMenu("Personality")
