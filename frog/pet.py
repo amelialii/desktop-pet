@@ -15,6 +15,8 @@ from . import personality as P
 from . import system
 from .assets import Animation, AssetSet
 from .bubble import Bubble
+from .pocket import Pocket
+from .pocket_shelf import PocketShelf
 from .pomodoro import FOCUS_CHOICES, Pomodoro
 from .skills import Skill, SkillResult, skills_for
 from .skills.text import clean_url
@@ -79,6 +81,9 @@ class PetWindow(QWidget):
         self.morph_from = None  # (frame, its Animation) we're turning from
         self.pomodoro = Pomodoro()
         self.panel = TimerPanel(self.pomodoro, self._panel_button)
+        self.pocket = Pocket(settings)
+        self.shelf = PocketShelf(self.pocket, self.take_out, self.keep_in_pocket)
+        self.shelf.on_resize = lambda: self.shelf.isVisible() and self._place_shelf()
         self.panel_above = True
         self.frozen_at: float | None = None  # reading is held on this moment while paused
         self.hovering = False  # a file is being dragged over us
@@ -160,6 +165,8 @@ class PetWindow(QWidget):
         """Keep the timer panel and speech bubble next to the frog."""
         if self.panel.isVisible():
             self._place_panel()
+        if self.shelf.isVisible():
+            self._place_shelf()
         if self.bubble.isVisible():
             self.bubble.follow(self.bubble_anchor())
 
@@ -175,6 +182,12 @@ class PetWindow(QWidget):
         at = self.mapToGlobal(QPoint(x, int(top)))
         feet = self.mapToGlobal(QPoint(x, int(body.bottom())))
         self.panel_above = self.panel.follow(at, feet, self._screen_area(self.mapToGlobal(body.center().toPoint())))
+
+    def _place_shelf(self) -> None:
+        body = self.body_rect(self._base_anim())
+        top_left = QPointF(self.mapToGlobal(body.topLeft().toPoint()))
+        rect = QRectF(top_left, body.size())
+        self.shelf.follow(rect, self._screen_area(rect.center().toPoint()))
 
     def bubble_anchor(self) -> QPoint:
         if self.panel.isVisible() and self.panel_above:
@@ -464,10 +477,10 @@ class PetWindow(QWidget):
         if not mime.hasUrls():
             return []
         paths = [Path(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
-        return [p for p in paths if p.is_file()]
+        return [p for p in paths if p.exists()]  # folders too: they can go in the pocket
 
     def dragEnterEvent(self, e) -> None:
-        if self._paths(e.mimeData()):
+        if e.source() is None and self._paths(e.mimeData()):  # not a file coming back out of the pocket
             e.acceptProposedAction()
             self.hovering = True
         else:
@@ -488,16 +501,18 @@ class PetWindow(QWidget):
         QTimer.singleShot(0, lambda: self.offer_skills(paths, QCursor.pos()))
 
     def offer_skills(self, paths: list[Path], where: QPoint) -> None:
-        skills = skills_for(paths)
-        if not skills:
-            self.effect("shake")
-            self.say(P.line("cant_eat", self.level))
+        skills = skills_for(paths) if all(p.is_file() for p in paths) else []
+        if not skills:  # pocketing is the only thing to do, so don't ask
+            self.keep_in_pocket(paths)
             return
         menu = QMenu()
-        noun = paths[0].name if len(paths) == 1 else f"{len(paths)} files"
+        noun = paths[0].name if len(paths) == 1 else f"{len(paths)} items"
         header = menu.addAction(noun)
         header.setEnabled(False)
         menu.addSeparator()
+        menu.addAction("Keep in pocket", lambda: self.keep_in_pocket(paths))
+        if skills:
+            menu.addSeparator()
         submenus: dict[str, QMenu] = {}
         for skill in skills:
             target = menu
@@ -537,6 +552,43 @@ class PetWindow(QWidget):
         self.mode = "idle"
         self.rest()
         self.fail(message)
+
+    # --- pocket ---------------------------------------------------------------------
+
+    def keep_in_pocket(self, paths: list[Path]) -> None:
+        if not self.pocket.add(paths):
+            return
+        self.effect("squash")  # gulp
+        self.sync_shelf()
+        self.say(P.line("pocket_in", self.level), ms=2000)
+
+    def take_out(self, paths: list[Path], handed: bool = False) -> None:
+        """`handed`: dragged out to somewhere. An empty list means everything."""
+        self.pocket.remove(paths) if paths else self.pocket.clear()
+        self.sync_shelf()
+        if handed:
+            self.effect("hop")
+            self.say(P.line("pocket_out", self.level), ms=1500)
+        elif not paths:
+            self.say(P.line("pocket_empty", self.level), ms=1500)
+
+    def open_pocket(self) -> None:
+        self.shelf.expanded = True
+        self.sync_shelf()
+
+    def sync_shelf(self) -> None:
+        self.shelf.sync()
+        if len(self.pocket) and self.isVisible():
+            if not self.shelf.isVisible():
+                self.shelf.show()
+                system.prepare_window(self.shelf)
+            self._place_shelf()
+        else:
+            self.shelf.hide()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        QTimer.singleShot(0, self.sync_shelf)
 
     # --- Pomodoro -------------------------------------------------------------------
 
@@ -655,6 +707,7 @@ class PetWindow(QWidget):
         if self.isVisible():
             self.bubble.hide()
             self.panel.hide()
+            self.shelf.hide()
             self.hide()
         else:
             self.show()
@@ -667,6 +720,10 @@ class PetWindow(QWidget):
         menu.clear()
         menu.addAction("Clean link in clipboard", self.clean_clipboard_link)
         self._pomodoro_menu(menu)
+        if len(self.pocket):
+            pocket = menu.addMenu(f"Pocket ({len(self.pocket)})")
+            pocket.addAction("Open pocket", self.open_pocket)
+            pocket.addAction("Empty pocket", lambda: self.take_out([]))
         menu.addSeparator()
 
         personality = menu.addMenu("Personality")

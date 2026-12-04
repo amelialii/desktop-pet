@@ -66,6 +66,21 @@ LINES = {
         ["break's over, ready?", "back to it?"],
         ["BREAK OVER. GET BACK HERE", "the book is calling you"],
     ],
+    "pocket_in": [
+        ["in the pocket."],
+        ["got it, it's in my pocket", "keeping it safe for you"],
+        ["MINE NOW (jk it's in my pocket)", "*stuffs it in pocket*"],
+    ],
+    "pocket_out": [
+        ["here."],
+        ["here you go!", "there you go"],
+        ["TAKE IT", "*spits it out*"],
+    ],
+    "pocket_empty": [
+        ["pocket emptied."],
+        ["pocket's empty now", "all clear"],
+        ["pocket EMPTY. feed me more"],
+    ],
     "link_cleaned": [
         ["link cleaned."],
         ["cleaned your link!", "trackers removed"],

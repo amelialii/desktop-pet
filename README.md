@@ -33,8 +33,10 @@ The frog appears near the bottom-right of your screen, with an icon in the menu 
 | Drag it | Dangles, then squishes when dropped (position is remembered) |
 | Click / double-click it | Boing / laughs |
 | Drop image(s) on it | Menu: Convert to JPG/PNG, Shrink to under 1/2/5/10 MB, Save as / Combine into a PDF |
+| Drop any file or folder on it | Non-images go straight into the pocket; for images, pick Keep in pocket from the menu. |
+| The pocket | Holds it in a little pouch beside the frog. Drag the pouch (or one file from it) into any folder or app to take it back out. Nothing is copied while it waits; dropping it somewhere makes a copy and leaves the original where it was |
 | Right-click → Pomodoro | Sits down and reads for 25 or 50 minutes, then tells you to take a break. A small timer shows the countdown, with restart, pause, end and close |
-| Right-click it or the menu bar icon | Pomodoro, Clean link in clipboard, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
+| Right-click it or the menu bar icon | Pomodoro, Pocket, Clean link in clipboard, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
 
 New files are written next to the original (`photo-small.jpg`, `photo.pdf`, …). Originals are never changed.
 Click the "done" bubble to show the result in Finder.
@@ -49,6 +51,8 @@ frog/bubble.py          speech bubble
 frog/assets.py          loads animation folders (or draws a placeholder blob frog)
 frog/pomodoro.py        the focus/break clock
 frog/timer_panel.py     the countdown panel and its buttons
+frog/pocket.py          the list of files in the pocket
+frog/pocket_shelf.py    the pouch beside the frog
 frog/personality.py     lines and behaviour per personality level — edit freely
 frog/system.py          Mac-specific bits (no Dock icon, all Spaces, reveal in Finder)
 frog/skills/            one class per skill; add new ones to skills/__init__.py
