@@ -81,6 +81,21 @@ LINES = {
         ["pocket's empty now", "all clear"],
         ["pocket EMPTY. feed me more"],
     ],
+    "caught": [
+        ["screenshot caught."],
+        ["caught it!", "got your screenshot!"],
+        ["CAUGHT IT!!!", "*snatches screenshot*"],
+    ],
+    "copied": [
+        ["copied."],
+        ["copied!", "ready to paste"],
+        ["COPIED. GO PASTE IT"],
+    ],
+    "tossed": [
+        ["moved to Trash."],
+        ["tossed it!", "in the trash it goes"],
+        ["YEET", "*throws it in the trash*"],
+    ],
     "link_cleaned": [
         ["link cleaned."],
         ["cleaned your link!", "trackers removed"],

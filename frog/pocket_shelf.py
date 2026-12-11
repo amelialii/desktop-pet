@@ -3,6 +3,7 @@
 Folded: a stack of file icons and a count. Drag it to take everything out.
 Click it to open the list: drag one file out, click a name to show it in Finder,
 x to take it out without dropping it anywhere.
+Screenshots the frog caught also get a trash button.
 """
 from __future__ import annotations
 
@@ -33,11 +34,12 @@ class PocketShelf(QWidget):
         self.pocket, self.on_take, self.on_add = pocket, on_take, on_add
         self.expanded = False
         self.scroll = 0
-        self.hover: object = None  # "all", "head", "clear", ("row", i) or ("x", i)
+        self.hover: object = None  # "all", "head", "clear", ("row", i), ("x", i) or ("trash", i)
         self.press: tuple[QPoint, object] | None = None
         self.drop_hover = False
         self._icons: dict[str, QPixmap] = {}
         self.on_resize: Callable[[], None] = lambda: None  # the frog moves us back into place
+        self.on_toss: Callable[[Path], None] = lambda path: None  # move a caught screenshot to the Trash
         self.setFixedSize(FOLDED)
 
     # --- showing ---------------------------------------------------------------
@@ -89,7 +91,11 @@ class PocketShelf(QWidget):
             return "head"
         for i, r in self.rows():
             if r.contains(pos):
-                return ("x", i) if pos.x() > r.right() - 26 else ("row", i)
+                if pos.x() > r.right() - 26:
+                    return ("x", i)
+                if pos.x() > r.right() - 50 and self.pocket.is_caught(self.pocket.items[i]):
+                    return ("trash", i)
+                return ("row", i)
         return None
 
     def _files_for(self, spot) -> list[Path]:
@@ -111,7 +117,8 @@ class PocketShelf(QWidget):
             }
             if isinstance(spot, tuple):
                 path = self.pocket.items[spot[1]]
-                tip = "Take out of pocket" if spot[0] == "x" else f"{path}\nDrag out · click to show in Finder"
+                tip = {"x": "Take out of pocket", "trash": "Move to Trash"}.get(
+                    spot[0], f"{path}\nDrag out · click to show in Finder")
             else:
                 tip = tips.get(spot, "")
             QToolTip.showText(e.globalPos(), tip, self)
@@ -143,6 +150,8 @@ class PocketShelf(QWidget):
             self.on_take([], False)  # empty list = the whole pocket
         elif isinstance(spot, tuple) and spot[0] == "x":
             self.on_take([self.pocket.items[spot[1]]], False)
+        elif isinstance(spot, tuple) and spot[0] == "trash":
+            self.on_toss(self.pocket.items[spot[1]])
         elif isinstance(spot, tuple):
             system.reveal(self.pocket.items[spot[1]])
 
@@ -258,6 +267,18 @@ class PocketShelf(QWidget):
             p.restore()
 
     @staticmethod
+    def _trash_icon(p: QPainter, c: QPointF, hot: bool) -> None:
+        if hot:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(60, 45, 25, 40))
+            p.drawEllipse(c, 10, 10)
+        p.setPen(QPen(INK, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(c + QPointF(-5, -3.5), c + QPointF(5, -3.5))  # lid
+        p.drawLine(c + QPointF(-1.5, -5.5), c + QPointF(1.5, -5.5))  # handle
+        p.drawRoundedRect(QRectF(c.x() - 3.5, c.y() - 2, 7, 8), 1.2, 1.2)  # can
+
+    @staticmethod
     def _badge(p: QPainter, n: int, c: QPointF) -> None:
         text = str(n) if n < 100 else "99+"
         font = QFont()
@@ -316,7 +337,8 @@ class PocketShelf(QWidget):
             w, h = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
             p.drawPixmap(QRectF(r.x() + 6 + (22 - w) / 2, r.center().y() - h / 2, w, h), pm, QRectF(pm.rect()))
             p.setPen(INK)
-            name = fm.elidedText(path.name, Qt.ElideMiddle, int(r.width() - 66))
+            caught = self.pocket.is_caught(path)
+            name = fm.elidedText(path.name, Qt.ElideMiddle, int(r.width() - (90 if caught and hot else 66)))
             p.drawText(QRectF(r.x() + 36, r.y(), r.width() - 66, r.height()), Qt.AlignLeft | Qt.AlignVCenter, name)
             if hot:
                 c = QPointF(r.right() - 13, r.center().y())
@@ -327,6 +349,8 @@ class PocketShelf(QWidget):
                 p.setPen(QPen(INK, 1.8, Qt.SolidLine, Qt.RoundCap))
                 p.drawLine(c + QPointF(-3.5, -3.5), c + QPointF(3.5, 3.5))
                 p.drawLine(c + QPointF(-3.5, 3.5), c + QPointF(3.5, -3.5))
+                if caught:
+                    self._trash_icon(p, QPointF(r.right() - 37, r.center().y()), self.hover[0] == "trash")
         if len(items) > MAX_ROWS:  # a thin scroll hint
             track = QRectF(self.width() - 5, HEAD_H, 2, MAX_ROWS * ROW_H)
             frac = MAX_ROWS / len(items)

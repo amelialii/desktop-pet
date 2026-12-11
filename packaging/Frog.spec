@@ -42,7 +42,7 @@ app = BUNDLE(
         "LSMinimumSystemVersion": "14.0",
         "LSUIElement": True,  # no Dock icon
         "NSHighResolutionCapable": True,
-        "NSDesktopFolderUsageDescription": "Frog saves new files next to the ones you drop on it.",
+        "NSDesktopFolderUsageDescription": "Frog catches new screenshots saved to your Desktop, and saves new files next to the ones you drop on it.",
         "NSDocumentsFolderUsageDescription": "Frog saves new files next to the ones you drop on it.",
         "NSDownloadsFolderUsageDescription": "Frog saves new files next to the ones you drop on it.",
     },

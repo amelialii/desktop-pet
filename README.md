@@ -35,11 +35,16 @@ The frog appears near the bottom-right of your screen, with an icon in the menu 
 | Drop image(s) on it | Menu: Convert to JPG/PNG, Shrink to under 1/2/5/10 MB, Save as / Combine into a PDF |
 | Drop any file or folder on it | Non-images go straight into the pocket; for images, pick Keep in pocket from the menu. |
 | The pocket | Holds it in a little pouch beside the frog. Drag the pouch (or one file from it) into any folder or app to take it back out. Nothing is copied while it waits; dropping it somewhere makes a copy and leaves the original where it was |
+| Take a screenshot (⌘⇧3 / ⌘⇧4 / ⌘⇧5) | Catches it into the pocket, with Copy and Toss (to the Trash, with Undo) buttons. The file stays where Mac saved it; caught screenshots leave the pocket after a day. Turn off with Right-click → Catch screenshots |
 | Right-click → Pomodoro | Sits down and reads for 25 or 50 minutes, then tells you to take a break. A small timer shows the countdown, with restart, pause, end and close |
-| Right-click it or the menu bar icon | Pomodoro, Pocket, Clean link in clipboard, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
+| Right-click it or the menu bar icon | Pomodoro, Pocket, Clean link in clipboard, Catch screenshots, Personality (Chill / Normal / Unhinged), Size, Hide, Quit |
 
 New files are written next to the original (`photo-small.jpg`, `photo.pdf`, …). Originals are never changed.
 Click the "done" bubble to show the result in Finder.
+
+Mac only saves a screenshot once its preview thumbnail in the corner goes away (about 5 seconds), so that's
+when the frog catches it. Turn off ⌘⇧5 → Options → Show Floating Thumbnail to have it caught right away;
+the frog offers to do this for you the first time.
 
 ## Project layout
 
@@ -53,8 +58,9 @@ frog/pomodoro.py        the focus/break clock
 frog/timer_panel.py     the countdown panel and its buttons
 frog/pocket.py          the list of files in the pocket
 frog/pocket_shelf.py    the pouch beside the frog
+frog/screenshots.py     notices new screenshots so the frog can catch them
 frog/personality.py     lines and behaviour per personality level — edit freely
-frog/system.py          Mac-specific bits (no Dock icon, all Spaces, reveal in Finder)
+frog/system.py          Mac-specific bits (no Dock icon, all Spaces, Finder, Trash, screenshot settings)
 frog/skills/            one class per skill; add new ones to skills/__init__.py
 tools/import_gif.py     turns GIFs / frame folders into animation folders
 ```

@@ -7,8 +7,12 @@ import random
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCursor, QGuiApplication, QPainter, QTransform
+import numpy as np
+
+from PySide6.QtCore import (
+    QMimeData, QObject, QPoint, QPointF, QRectF, QRunnable, QSettings, Qt, QThreadPool, QTimer, QUrl, Signal,
+)
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QGuiApplication, QImage, QPainter, QTransform
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from . import personality as P
@@ -18,6 +22,7 @@ from .bubble import Bubble
 from .pocket import Pocket
 from .pocket_shelf import PocketShelf
 from .pomodoro import FOCUS_CHOICES, Pomodoro
+from .screenshots import ScreenshotWatcher
 from .skills import Skill, SkillResult, skills_for
 from .skills.text import clean_url
 from .timer_panel import TimerPanel
@@ -26,6 +31,8 @@ SIZES = {"Small": 150, "Medium": 210, "Large": 290}  # on-screen canvas size in 
 WINDOW_PAD = 1.45  # window is bigger than the frog so spins/dangles aren't clipped
 
 # Code effects: name -> duration in seconds
+HIT_MASK = 96  # frames are checked for "is the pointer on the frog" at this size: cheap, and plenty exact
+
 EFFECTS = {"squash": 0.45, "boing": 0.4, "shake": 0.7, "spin": 0.75, "hop": 0.45}
 
 MORPH_TIME = 0.7   # seconds to turn from one resting pose into another (standing <-> reading)
@@ -84,6 +91,14 @@ class PetWindow(QWidget):
         self.pocket = Pocket(settings)
         self.shelf = PocketShelf(self.pocket, self.take_out, self.keep_in_pocket)
         self.shelf.on_resize = lambda: self.shelf.isVisible() and self._place_shelf()
+        self.shelf.on_toss = self.toss
+        self.catcher = ScreenshotWatcher(self)
+        self.catcher.caught.connect(self.catch_screenshot)
+        if self.catching:
+            self.catcher.start()
+        # Caught screenshots drop out of the pocket after a day; check now and then.
+        self.tidy_timer = QTimer(self, interval=60_000, timeout=lambda: self.pocket.prune() and self.sync_shelf())
+        self.tidy_timer.start()
         self.panel_above = True
         self.frozen_at: float | None = None  # reading is held on this moment while paused
         self.hovering = False  # a file is being dragged over us
@@ -91,6 +106,8 @@ class PetWindow(QWidget):
         self.press_global: QPoint | None = None
         self.press_offset = QPoint()
         self.last_transform = QTransform()
+        self._masks: dict[int, np.ndarray] = {}  # frame -> where it's see-through, for hit tests
+        self._click_through: bool | None = None  # None = not set yet
         self.next_random = self._schedule_random()
 
         self._apply_size()
@@ -195,8 +212,14 @@ class PetWindow(QWidget):
         top = self.frog_rect.top() + self.disp * 0.1
         return self.mapToGlobal(QPoint(int(self.frog_rect.center().x()), int(top)))
 
-    def say(self, text: str, ms: int = 3500, on_click=None) -> None:
-        self.bubble.say(text, self.bubble_anchor(), ms, on_click)
+    def say(self, text: str, ms: int = 3500, on_click=None, actions=None) -> None:
+        self.bubble.say(text, self.bubble_anchor(), ms, on_click, actions)
+        self.float_companions()
+
+    def float_companions(self) -> None:
+        """Bubble, pouch and timer stay above the frog's window, or its invisible edges block their clicks."""
+        for w in (self.shelf, self.panel, self.bubble):
+            system.float_above(w, self)
 
     def moveEvent(self, event) -> None:
         self._follow()
@@ -290,6 +313,23 @@ class PetWindow(QWidget):
         busy = self.dragging or self.hovering or self.mode != "idle" or self.effects or self.morph_start
         self.timer.setInterval(16 if busy else 66)
         self.update()
+        self._update_click_through()
+
+    def _update_click_through(self) -> None:
+        """The window is bigger than the frog (room to spin and dangle). Let clicks on its empty
+        parts fall through to whatever is behind, so only the frog itself catches them."""
+        if not self.isVisible():
+            return
+        if self.press_global is not None or self.dragging or self.hovering:
+            through = False  # never drop the frog mid-drag, or a file that's on its way in
+        else:
+            local = self.mapFromGlobal(QCursor.pos())
+            if not self.rect().contains(local):
+                return  # the pointer isn't over our window, so it doesn't matter yet
+            through = not self._hit(QPointF(local))
+        if through != self._click_through:
+            self._click_through = through
+            system.set_click_through(self, through)
 
     def _base_anim(self) -> Animation:
         if self.focusing and (reading := self.assets.get("reading")):
@@ -419,11 +459,20 @@ class PetWindow(QWidget):
         local = inv.map(pos)
         if not self.frog_rect.contains(local):
             return False
-        pm = self.current_pixmap()
-        fx = int((local.x() - self.frog_rect.left()) / self.disp * pm.width())
-        fy = int((local.y() - self.frog_rect.top()) / self.disp * pm.height())
-        img = pm.toImage()
-        return img.valid(fx, fy) and img.pixelColor(fx, fy).alpha() > 40
+        mask = self._mask(self.current_pixmap())
+        fx = int((local.x() - self.frog_rect.left()) / self.disp * HIT_MASK)
+        fy = int((local.y() - self.frog_rect.top()) / self.disp * HIT_MASK)
+        return 0 <= fx < HIT_MASK and 0 <= fy < HIT_MASK and bool(mask[fy, fx])
+
+    def _mask(self, pm) -> np.ndarray:
+        """Where a frame is solid, at a small size, worked out once per frame."""
+        key = pm.cacheKey()
+        if key not in self._masks:
+            img = pm.toImage().scaled(HIT_MASK, HIT_MASK, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            img = img.convertToFormat(QImage.Format_Alpha8)
+            rows = np.frombuffer(img.constBits(), np.uint8).reshape(HIT_MASK, img.bytesPerLine())
+            self._masks[key] = rows[:, :HIT_MASK] > 40
+        return self._masks[key]
 
     # --- mouse ----------------------------------------------------------------
 
@@ -582,13 +631,101 @@ class PetWindow(QWidget):
             if not self.shelf.isVisible():
                 self.shelf.show()
                 system.prepare_window(self.shelf)
+                self.float_companions()
             self._place_shelf()
         else:
             self.shelf.hide()
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        self._click_through = None  # set it again on the next tick, whatever it was
         QTimer.singleShot(0, self.sync_shelf)
+
+    # --- catching screenshots ----------------------------------------------------------
+
+    @property
+    def catching(self) -> bool:
+        return str(self.settings.value("catch_screenshots", True)).lower() not in ("false", "0")
+
+    def set_catching(self, on: bool) -> None:
+        self.settings.setValue("catch_screenshots", on)
+        if on:
+            self.catcher.start()
+            self.say("I'll catch your screenshots!", ms=2000)
+        else:
+            self.catcher.stop()
+            self.say("ok, no more catching", ms=2000)
+
+    def catch_screenshot(self, path: Path) -> None:
+        if not self.isVisible():  # hidden means leave me alone
+            return
+        if not self.pocket.add([path], caught=True):
+            return
+        self.sync_shelf()
+        self.effect("hop")
+        self.say(P.line("caught", self.level), ms=6000,
+                 actions=[("Copy", lambda: self.copy_file(path)), ("Toss", lambda: self.toss(path))])
+        if not self.settings.value("offered_instant_catch"):
+            QTimer.singleShot(6500, self._offer_instant_catch)
+
+    def copy_file(self, path: Path) -> None:
+        """Pictures go on the clipboard as the picture itself (paste into any chat); other files as the file."""
+        mime = QMimeData()
+        image = QImage(str(path))
+        if not image.isNull():
+            mime.setImageData(image)
+        else:
+            mime.setUrls([QUrl.fromLocalFile(str(path))])
+        QGuiApplication.clipboard().setMimeData(mime)
+        self.say(P.line("copied", self.level), ms=1500)
+
+    def toss(self, path: Path) -> None:
+        """Move a caught screenshot to the Trash, with an Undo."""
+        try:
+            where = system.trash(path)
+        except OSError as e:
+            self.fail(str(e))
+            return
+        self.pocket.remove([path])
+        self.sync_shelf()
+        self.effect("squash")
+        self.say(P.line("tossed", self.level), ms=5000, actions=[("Undo", lambda: self.untoss(where, path))])
+
+    def untoss(self, where: Path, path: Path) -> None:
+        try:
+            system.untrash(where, path)
+        except OSError as e:
+            self.fail(str(e))
+            return
+        self.pocket.add([path], caught=True)
+        self.sync_shelf()
+        self.say("it's back!", ms=1500)
+
+    def _offer_instant_catch(self) -> None:
+        """Once: offer to turn off Mac's floating thumbnail, which holds screenshots back ~5 seconds."""
+        if self.settings.value("offered_instant_catch") or not self.isVisible():
+            return
+        if not system.screenshot_thumbnail_on():
+            self.settings.setValue("offered_instant_catch", True)
+            return
+        if self.bubble.isVisible():  # don't talk over another bubble
+            QTimer.singleShot(3000, self._offer_instant_catch)
+            return
+        self.settings.setValue("offered_instant_catch", True)
+        self.say(
+            "want screenshots right away?\nMac holds them ~5 sec for its little preview. "
+            "I can turn the preview off (undo anytime: ⌘⇧5 → Options)",
+            ms=20_000, actions=[("Yes, turn it off", self._catch_instantly), ("No thanks", lambda: None)],
+        )
+
+    def _catch_instantly(self) -> None:
+        try:
+            system.set_screenshot_thumbnail(False)
+        except Exception:
+            self.fail("couldn't change that setting. You can turn it off in ⌘⇧5 → Options")
+            return
+        self.react()
+        self.say("done! screenshots come straight to me now", ms=3000)
 
     # --- Pomodoro -------------------------------------------------------------------
 
@@ -643,6 +780,7 @@ class PetWindow(QWidget):
         self.morph_to_rest()
         if self.isVisible():
             self.panel.open()
+            self.float_companions()
             self._place_panel()
             self.say(text, ms=ms)
 
@@ -714,6 +852,7 @@ class PetWindow(QWidget):
             system.prepare_window(self)
             if self.pomodoro.phase:
                 self.panel.open()
+                self.float_companions()
                 self._place_panel()
 
     def populate_menu(self, menu: QMenu) -> None:
@@ -725,6 +864,9 @@ class PetWindow(QWidget):
             pocket.addAction("Open pocket", self.open_pocket)
             pocket.addAction("Empty pocket", lambda: self.take_out([]))
         menu.addSeparator()
+        catch = QAction("Catch screenshots", menu, checkable=True, checked=self.catching)
+        catch.triggered.connect(self.set_catching)
+        menu.addAction(catch)
 
         personality = menu.addMenu("Personality")
         group = QActionGroup(personality)
